@@ -32,8 +32,8 @@ async function tmdbFetch<T>(
   }
 
   const res = await fetch(url.toString(), {
-    // Persist only the projected result in unstable_cache below. Caching this
-    // raw response as well doubles entries and stores unused provider data.
+    // Never persist raw provider responses. Bounded lookups persist only their
+    // projected result in unstable_cache below.
     cache: "no-store",
     signal: AbortSignal.timeout(10_000),
   });
@@ -55,17 +55,15 @@ export const getTrending = unstable_cache(async (): Promise<TMDBTrendingResponse
   return { page: data.page, results: data.results.slice(0, 20).map(compactShow) };
 }, ["tmdb-trending-es-v1"], { revalidate: TMDB_REVALIDATE_SECONDS });
 
-export const getShowDetail = cache(
-  unstable_cache(async (id: number): Promise<TMDBShowDetail> => {
-    const data = await tmdbFetch<TMDBShowDetail>(
-      `/tv/${id}`,
-      {
-        append_to_response: "credits,recommendations,similar",
-      }
-    );
-    return compactShowDetail(data);
-  }, ["tmdb-detail-es-v1"], { revalidate: TMDB_REVALIDATE_SECONDS })
-);
+// Show and season data are requested per show ID, an unbounded set that
+// crawlers walk. Deduplicate per request only; persisting them would write an
+// ISR data-cache entry per ID. The show API is cached by the CDN instead.
+export const getShowDetail = cache(async (id: number): Promise<TMDBShowDetail> => {
+  const data = await tmdbFetch<TMDBShowDetail>(`/tv/${id}`, {
+    append_to_response: "credits,recommendations,similar",
+  });
+  return compactShowDetail(data);
+});
 
 export const getShowRelease = cache(
   unstable_cache(async (id: number): Promise<TMDBShowRelease> => {
@@ -79,8 +77,8 @@ export const getShowRelease = cache(
 );
 
 export const getSeasonDetail = cache(
-  unstable_cache(async (showId: number, seasonNumber: number): Promise<TMDBSeasonDetail> => {
+  async (showId: number, seasonNumber: number): Promise<TMDBSeasonDetail> => {
     const data = await tmdbFetch<TMDBSeasonDetail>(`/tv/${showId}/season/${seasonNumber}`);
     return compactSeasonDetail(data);
-  }, ["tmdb-season-es-v1"], { revalidate: TMDB_REVALIDATE_SECONDS })
+  }
 );

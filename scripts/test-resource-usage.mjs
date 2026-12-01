@@ -20,14 +20,34 @@ const env = {
   NEXT_FONT_GOOGLE_MOCKED_RESPONSES: path.join(root, "scripts/fixtures/fonts.cjs"),
   TMDB_FIXTURE_LOG: log,
   TMDB_FIXTURE_STATE: state,
+  ALLOWED_EMAILS: "owner@example.test",
 };
+
+// A Supabase session cookie as @supabase/ssr stores it. The fixture accepts the
+// token's own claims, so the email decides whether the proxy lets it through.
+function sessionCookie(email) {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const access_token = [encode({ alg: "HS256", typ: "JWT" }),
+    encode({ sub: "fixture-user", email, aud: "authenticated", role: "authenticated", exp }),
+    "fixture"].join(".");
+  const session = { access_token, refresh_token: "fixture", token_type: "bearer",
+    expires_in: 3600, expires_at: exp, user: { id: "fixture-user", email } };
+  return `sb-fixture-auth-token=base64-${encode(session)}`;
+}
+const ownerCookie = sessionCookie("owner@example.test");
 const next = path.join(root, "node_modules/next/dist/bin/next");
 let server;
 let output = "";
 
-async function request(route, options) {
+// Signed in as the allowed owner unless `anonymous` is set.
+async function request(route, { anonymous, ...options } = {}) {
+  const extra = options.headers?.Cookie;
+  const cookie = anonymous ? extra : [ownerCookie, extra].filter(Boolean).join("; ");
   return fetch(new URL(route, base), {
-    ...options, redirect: "manual", signal: AbortSignal.timeout(15_000),
+    ...options,
+    headers: { ...options.headers, ...(cookie ? { Cookie: cookie } : {}) },
+    redirect: "manual", signal: AbortSignal.timeout(15_000),
   });
 }
 
@@ -48,39 +68,64 @@ try {
   for (let attempt = 0; attempt < 100; attempt++) {
     if (server.exitCode !== null) throw new Error(output);
     try {
-      ready = (await request("/robots.txt")).ok;
+      ready = (await request("/robots.txt", { anonymous: true })).ok;
       if (ready) break;
     } catch {}
     await delay(100);
   }
   assert.ok(ready, `Server did not start: ${output}`);
 
+  // The whole app is private: anonymous and other accounts never reach TMDB.
+  for (const cookie of [undefined, "sb-test-auth-token=invalid-test-session",
+    sessionCookie("someone@example.test")]) {
+    const headers = cookie ? { Cookie: cookie } : {};
+    for (const route of ["/", "/mis-series", "/serie/37636"]) {
+      const response = await request(route, { anonymous: true, headers });
+      assert.equal(response.status, 307, `${route} must require the owner's session`);
+      assert.match(response.headers.get("location"), /\/login(?:\?error=forbidden)?$/);
+    }
+    for (const route of ["/api/tmdb/show/37636", "/api/tmdb/trending", "/api/tmdb/search?q=fixture"]) {
+      const response = await request(route, { anonymous: true, headers });
+      assert.equal(response.status, 401, `${route} must require the owner's session`);
+    }
+  }
+  const forbidden = await request("/serie/37636", { anonymous: true,
+    headers: { Cookie: sessionCookie("someone@example.test") } });
+  assert.match(forbidden.headers.get("location"), /\/login\?error=forbidden$/);
+  assert.match(forbidden.headers.get("set-cookie") ?? "", /sb-fixture-auth-token=;.*(?:Max-Age=0|Expires=Thu, 01 Jan 1970)/i,
+    "A session for another account must be cleared");
+  const login = await request("/login", { anonymous: true });
+  assert.equal(login.status, 200);
+  assert.match(await login.text(), /Iniciar sesi/);
+  assert.equal((await request("/login")).status, 307, "The owner skips the login page");
+  assert.equal((await request("/robots.txt", { anonymous: true })).status, 200);
+  await assert.rejects(readFile(log, "utf8"), "Gated requests must not call TMDB");
+
   const first = await request("/serie/37636");
   const html = await first.text();
   assert.equal(first.status, 200);
   assert.match(html, /Cache fixture/);
   assert.match(html, /Fixture episode/);
-  const policy = first.headers.get("cache-control") ?? "";
-  console.log(`Show page cache policy: ${policy}`);
-  assert.match(policy, /s-maxage=86400(?:,|$)/,
-    "Public show pages must regenerate daily, not hourly");
+  assert.equal(first.headers.get("x-nextjs-cache"), null,
+    "Show pages must not be ISR entries: every distinct ID would be a write");
+  assert.match(first.headers.get("cache-control") ?? "", /private|no-store/,
+    "Show pages must not be stored by shared caches (errors stream as 200)");
 
-  const callsAfterFirst = await readFile(log, "utf8");
-  for (const options of [{}, { method: "HEAD" },
+  for (const options of [{ method: "HEAD" },
     { headers: { Cookie: "sb-test-auth-token=invalid-test-session" } },
     { headers: { RSC: "1", "Next-Router-Prefetch": "1" } },
     { headers: { "User-Agent": "bingbot/2.0" } }]) {
     const response = await request("/serie/37636", options);
     await response.text();
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("x-nextjs-cache"), "HIT");
-    assert.equal(response.headers.get("set-cookie"), null);
+    assert.equal(response.headers.get("set-cookie"), null,
+      "Public show pages must never refresh a user's session");
     if (options.headers?.RSC) {
       assert.match(response.headers.get("content-type"), /text\/x-component/);
     }
   }
-  assert.equal(await readFile(log, "utf8"), callsAfterFirst,
-    "Cache hits must not call TMDB again");
+
+  const callsAfterFirst = await readFile(log, "utf8");
 
   for (const id of ["37636junk", "037636", "-1", "0", "1e3", "9007199254740992"]) {
     assert.equal((await request(`/api/tmdb/show/${id}`)).status, 400);
@@ -95,19 +140,20 @@ try {
   assert.equal(api.status, 200);
   assert.match(api.headers.get("cache-control"), /s-maxage=86400/);
   assert.equal((await api.json()).name, "Cache fixture");
-  assert.equal(await readFile(log, "utf8"), callsAfterFirst,
-    "The API and page must share their persisted detail data");
+  assert.equal(api.headers.get("set-cookie"), null);
   const search = await request("/api/tmdb/search?q=fixture");
   assert.match(search.headers.get("cache-control"), /s-maxage=3600/);
   assert.equal((await search.json()).results[0].name, "Cache fixture");
 
   const rolloutCheck = spawn(process.execPath, [path.join(root, "scripts/check-public-cache.mjs")], {
-    env: { ...env, BASE_URL: base, SHOW_ID: "37636" }, stdio: "inherit",
+    env: { ...env, BASE_URL: base, SHOW_ID: "37636", SESSION_COOKIE: ownerCookie },
+    stdio: "inherit",
   });
   assert.equal((await once(rolloutCheck, "exit"))[0], 0,
     "The rollout check must also work against a local production origin");
 
-  const files = await readdir(path.join(root, ".next/cache/fetch-cache"));
+  // Only bounded lookups (trending) may persist; per-show data must not.
+  const files = await readdir(path.join(root, ".next/cache/fetch-cache")).catch(() => []);
   let cacheBytes = 0;
   for (const file of files) {
     const content = await readFile(path.join(root, ".next/cache/fetch-cache", file), "utf8");
@@ -121,34 +167,24 @@ try {
     cacheBytes += Buffer.byteLength(content);
   }
   console.log(`Persisted fixture data: ${cacheBytes} bytes in ${files.length} entries`);
+  assert.ok(files.length <= 1,
+    "Show detail and season data must not create persistent cache entries per ID");
   assert.ok(cacheBytes < 16_384, "Fixture data must fit in a small cache payload");
+  const isrDir = path.join(root, ".next/server/app/serie");
+  const isrPages = (await readdir(isrDir).catch(() => []))
+    .filter((name) => name !== "[id]" && !name.startsWith("[id]."));
+  assert.deepEqual(isrPages, [], "Visited show pages must not be written as ISR entries");
 
   const missing = await request("/api/tmdb/show/999999999");
   assert.equal(missing.status, 404);
   const failure = await request("/serie/999999998");
   const failureBody = await failure.text();
-  assert.ok(failure.status === 500 || failureBody.includes('"digest"'));
+  assert.ok(failure.status === 500 || /digest/.test(failureBody),
+    "Temporary TMDB failures must render an error");
   assert.ok(!failureBody.includes("NEXT_HTTP_ERROR_FALLBACK;404"),
-    "Temporary TMDB failures must not replace ISR pages with a cached 404");
+    "Temporary TMDB failures must not become a cacheable 404");
 
-  // Advance the server clock past daily expiry, then simulate a provider outage.
-  // Keep the real Next cache so this tests regeneration of an existing page.
-  const callsBeforeOutage = await readFile(log, "utf8");
-  await writeFile(state, JSON.stringify({ advanceMs: 25 * 60 * 60 * 1000, fail: true }));
-  const stale = await request("/serie/37636");
-  assert.equal(stale.headers.get("x-nextjs-cache"), "STALE");
-  assert.match(await stale.text(), /Cache fixture/);
-  let retried = false;
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if ((await readFile(log, "utf8")) !== callsBeforeOutage) { retried = true; break; }
-    await delay(100);
-  }
-  assert.ok(retried, "Expired ISR must attempt a provider refresh");
-  const retained = await request("/serie/37636");
-  assert.equal(retained.status, 200);
-  assert.match(await retained.text(), /Cache fixture/,
-    "A provider outage must preserve the last good page");
-  console.log("PASS: daily ISR, compact data, cache hits, IDs, API policies, stale-page preservation.");
+  console.log("PASS: owner-only access, no per-show ISR/data writes, compact data, IDs, API policies, provider failures.");
 } finally {
   if (server && server.exitCode === null) {
     server.kill("SIGTERM");

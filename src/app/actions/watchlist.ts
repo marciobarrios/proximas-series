@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { isWatchlistStatus } from "@/lib/types";
+import { isAllowedEmail } from "@/lib/allowed-email";
 
 async function ensureProfile(
   supabase: Awaited<ReturnType<typeof createClient>>,
@@ -28,6 +29,7 @@ async function getAuthenticatedSupabase() {
   const claims = data?.claims;
 
   if (error || !claims) throw new Error("No autenticado");
+  if (!isAllowedEmail(claims.email)) throw new Error("Sin acceso");
 
   return { supabase, claims };
 }
