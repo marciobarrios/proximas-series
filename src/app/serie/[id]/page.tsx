@@ -16,13 +16,11 @@ import {
   type TMDBShowDetail,
 } from "@/lib/types";
 
-// Personal watchlist state loads in the browser, leaving public HTML and
-// metadata cacheable. Match the daily TMDB cache in lib/cache-policy.ts.
-export const revalidate = 86400;
-
-export function generateStaticParams() {
-  return [];
-}
+// Render on request instead of ISR. Scrapers request thousands of distinct
+// show IDs once each, and ISR wrote a page plus data entry for every one of
+// them. No CDN caching either: the root loading.tsx streams a 200 shell, so a
+// TMDB failure would be cached as a 200 error page.
+export const dynamic = "force-dynamic";
 
 const UPCOMING_WINDOW_DAYS = 28;
 const RECENT_FINISHED_DAYS = 30;
@@ -166,7 +164,7 @@ export default async function ShowDetailPage({
     show = await getShowDetail(numId);
   } catch (error) {
     if (error instanceof TMDBError && error.status === 404) notFound();
-    // Let ISR retain the last good page on rate limits and provider outages.
+    // Surface transient provider failures as errors, never a cached 404.
     throw error;
   }
 

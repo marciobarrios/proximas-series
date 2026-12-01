@@ -1,5 +1,5 @@
 // Preloaded by test-resource-usage.mjs only. Next's real fetch/data/HTML caches
-// remain active; only the external TMDB boundary is replaced.
+// remain active; only the external TMDB and Supabase Auth boundaries are replaced.
 import { appendFileSync, readFileSync } from "node:fs";
 const originalFetch = globalThis.fetch;
 const originalNow = Date.now;
@@ -31,6 +31,18 @@ const show = {
 };
 globalThis.fetch = async (input, options) => {
   const url = new URL(typeof input === "string" ? input : input.url ?? input);
+  if (url.hostname === "fixture.supabase.co" && url.pathname === "/auth/v1/user") {
+    // Stands in for Supabase Auth: trusts the fixture token's own claims.
+    const headers = new Headers(options?.headers ?? input.headers);
+    const token = headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+    try {
+      const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+      return Response.json({ id: claims.sub, email: claims.email, aud: "authenticated",
+        role: "authenticated", app_metadata: {}, user_metadata: {}, created_at: today });
+    } catch {
+      return Response.json({ code: 401, msg: "invalid JWT" }, { status: 401 });
+    }
+  }
   if (url.hostname !== "api.themoviedb.org") return originalFetch(input, options);
   appendFileSync(process.env.TMDB_FIXTURE_LOG, `${url.pathname}\n`);
   if (state().fail) return new Response("{}", { status: 503 });
