@@ -2,8 +2,9 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { isAllowedEmail } from "@/lib/allowed-email";
 
-// Reachable without an allowed session: the sign-in page and the OAuth return.
-const PUBLIC_PATHS = new Set(["/login", "/api/auth/callback"]);
+// Reachable without an allowed session: the OAuth return. `/login` is excluded
+// from the matcher below, so it never runs the proxy.
+const PUBLIC_PATHS = new Set(["/api/auth/callback"]);
 
 export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
@@ -34,20 +35,7 @@ export async function proxy(request: NextRequest) {
   const claims = data?.claims;
   const { pathname } = request.nextUrl;
 
-  // Carry refreshed or cleared session cookies onto a replacement response.
-  const withSessionCookies = (response: NextResponse) => {
-    supabaseResponse.cookies.getAll().forEach((cookie) =>
-      response.cookies.set(cookie)
-    );
-    return response;
-  };
-
-  if (claims && isAllowedEmail(claims.email)) {
-    if (pathname === "/login") {
-      return withSessionCookies(NextResponse.redirect(new URL("/", request.url)));
-    }
-    return supabaseResponse;
-  }
+  if (claims && isAllowedEmail(claims.email)) return supabaseResponse;
 
   // A valid session for another Google account: delete its (possibly chunked)
   // auth cookies so it can't linger.
@@ -72,7 +60,8 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except build assets, platform endpoints and robots.txt. Gating
-  // here stops anonymous traffic before any page, API or TMDB work runs.
-  matcher: ["/((?!_next/static|_next/image|_vercel|favicon.ico|robots.txt).*)"],
+  // Everything except build assets, platform endpoints, robots.txt and the
+  // static /login page. Gating here stops anonymous traffic before any page,
+  // API or TMDB work runs.
+  matcher: ["/((?!_next/static|_next/image|_vercel|favicon.ico|robots.txt|login$).*)"],
 };

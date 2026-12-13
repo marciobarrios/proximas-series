@@ -80,3 +80,19 @@ account:
   function runs, TMDB is not called, and nothing is written to ISR.
 - This replaces the firewall Challenge option above. The two Log-only firewall
   rules can be removed.
+
+## Follow-up: 12 December — scraper still costs invocations
+
+Owner-only access stopped TMDB calls and ISR writes, but the scraper kept
+going. Over the 30 days to 12 December, proximas-series made 68K of the
+account's 90K function invocations, almost all on `/login`. Each scraper
+request ran the proxy on `/serie/[id]`, then the proxy again on `/login`, then
+the dynamic `/login` page.
+
+- Firewall: a custom **Challenge** rule now covers every path except
+  `/api/auth/callback` and `/robots.txt`. The two Log-only user-agent rules
+  were removed. Anonymous requests to `/`, `/login` and `/serie/[id]` now get
+  `429` with `x-vercel-mitigated: challenge` before any function runs.
+- `/login` is static and excluded from the proxy matcher. It reads `?error=`
+  and redirects a signed-in visitor in the browser. A request that gets past
+  the firewall now costs one proxy invocation and a CDN hit.
