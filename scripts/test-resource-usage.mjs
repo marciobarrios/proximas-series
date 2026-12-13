@@ -94,10 +94,17 @@ try {
   assert.match(forbidden.headers.get("location"), /\/login\?error=forbidden$/);
   assert.match(forbidden.headers.get("set-cookie") ?? "", /sb-fixture-auth-token=;.*(?:Max-Age=0|Expires=Thu, 01 Jan 1970)/i,
     "A session for another account must be cleared");
-  const login = await request("/login", { anonymous: true });
-  assert.equal(login.status, 200);
-  assert.match(await login.text(), /Iniciar sesi/);
-  assert.equal((await request("/login")).status, 307, "The owner skips the login page");
+  // Another account's session would have its cookies cleared if the proxy ran.
+  for (const options of [{ anonymous: true }, {},
+    { anonymous: true, headers: { Cookie: sessionCookie("someone@example.test") } }]) {
+    const login = await request("/login", options);
+    assert.equal(login.status, 200);
+    assert.match(await login.text(), /Iniciar sesi/);
+    assert.equal(login.headers.get("set-cookie"), null,
+      "/login must not run the proxy: it is static and served without a function");
+    assert.match(login.headers.get("x-nextjs-cache") ?? "", /HIT/,
+      "/login must be prerendered so scrapers redirected there cost no invocation");
+  }
   assert.equal((await request("/robots.txt", { anonymous: true })).status, 200);
   await assert.rejects(readFile(log, "utf8"), "Gated requests must not call TMDB");
 

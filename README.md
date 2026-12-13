@@ -46,6 +46,9 @@ API requests with 401 unless the Supabase session belongs to an email in
 `ALLOWED_EMAILS`. If the variable is unset, nobody gets in. A session for another
 account is cleared and sent to `/login?error=forbidden`. Server code
 (`getAuthClaims`, watchlist actions) applies the same check.
+`/login` is a static page that the proxy skips, so a request redirected there
+runs no function. It reads `?error=` and sends a signed-in visitor home in the
+browser.
 
 ### Database Setup
 
