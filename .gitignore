@@ -18,6 +18,10 @@
 /.next/
 /out/
 
+# Upwind deployment bundle and this machine's local storage
+/.arkor/
+/.upwind/
+
 # production
 /build
 
