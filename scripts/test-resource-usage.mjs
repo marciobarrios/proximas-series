@@ -122,7 +122,17 @@ try {
     { headers: { Cookie: "sb-test-auth-token=invalid-test-session" } },
     { headers: { RSC: "1", "Next-Router-Prefetch": "1" } },
     { headers: { "User-Agent": "bingbot/2.0" } }]) {
-    const response = await request("/serie/37636", options);
+    let response = await request("/serie/37636", options);
+    if (options.headers?.RSC) {
+      // Next redirects an RSC request without the `_rsc` cache-busting hash to
+      // the hashed URL. The client router sends it, so follow that once.
+      assert.equal(response.status, 307);
+      assert.equal(response.headers.get("set-cookie"), null);
+      const location = new URL(response.headers.get("location"), base);
+      assert.match(location.search, /^\?_rsc=/);
+      await response.text();
+      response = await request(location.pathname + location.search, options);
+    }
     await response.text();
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("set-cookie"), null,

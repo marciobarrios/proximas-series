@@ -25,6 +25,16 @@ async function request(options = {}, target = url) {
     redirect: "manual", // Do not accidentally test a preview's Vercel login page.
     signal: AbortSignal.timeout(30_000),
   });
+  // Next redirects an RSC request without the `_rsc` cache-busting hash to the
+  // hashed URL. The client router sends it, so follow that once.
+  const location = response.headers.get("location");
+  if (options.headers?.RSC && response.status === 307 && target === url && location) {
+    const hashed = new URL(location, target);
+    assert.equal(hashed.pathname, url.pathname);
+    assert.match(hashed.search, /^\?_rsc=/);
+    await response.arrayBuffer();
+    return request(options, hashed);
+  }
   assert.equal(response.status, 200,
     `${target.pathname} must be accessible with the owner's session`);
   await response.arrayBuffer();
