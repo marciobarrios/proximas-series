@@ -27,6 +27,7 @@ A personal TV show tracker to browse trending shows, search the TMDB catalog, an
 
 - Node.js 20+
 - pnpm
+- [Bun](https://bun.com) 1.5+ (only for `pnpm lint`)
 - A [Supabase](https://supabase.com) project
 - A [TMDB API key](https://developer.themoviedb.org)
 
